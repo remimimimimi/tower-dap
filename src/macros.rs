@@ -15,4 +15,3 @@ macro_rules! to_json {
         serde_json::to_value($expr).expect("serialize response")
     }};
 }
-

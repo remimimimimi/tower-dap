@@ -1,4 +1,4 @@
-use crate::{client::Client, error::DapError, envelope::RequestMessage};
+use crate::{client::Client, envelope::RequestMessage, error::DapError};
 
 #[async_trait::async_trait]
 pub trait Router: Send + Sync + 'static {
@@ -8,4 +8,3 @@ pub trait Router: Send + Sync + 'static {
         req: &RequestMessage,
     ) -> Result<Option<serde_json::Value>, DapError>;
 }
-

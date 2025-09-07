@@ -41,15 +41,52 @@ pub struct EventMessage {
 }
 
 impl ResponseMessage {
-    pub fn ok(next_seq: i64, request_seq: i64, command: impl Into<String>, body: Option<Value>) -> Self {
-        Self { seq: next_seq, request_seq, success: true, command: command.into(), message: None, body }
+    pub fn ok(
+        next_seq: i64,
+        request_seq: i64,
+        command: impl Into<String>,
+        body: Option<Value>,
+    ) -> Self {
+        Self {
+            seq: next_seq,
+            request_seq,
+            success: true,
+            command: command.into(),
+            message: None,
+            body,
+        }
     }
 
-    pub fn err(next_seq: i64, request_seq: i64, command: impl Into<String>, message: impl Into<String>) -> Self {
-        Self { seq: next_seq, request_seq, success: false, command: command.into(), message: Some(message.into()), body: None }
+    pub fn err(
+        next_seq: i64,
+        request_seq: i64,
+        command: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            seq: next_seq,
+            request_seq,
+            success: false,
+            command: command.into(),
+            message: Some(message.into()),
+            body: None,
+        }
     }
 
-    pub fn err_with_body(next_seq: i64, request_seq: i64, command: impl Into<String>, message: impl Into<String>, body: Option<Value>) -> Self {
-        Self { seq: next_seq, request_seq, success: false, command: command.into(), message: Some(message.into()), body }
+    pub fn err_with_body(
+        next_seq: i64,
+        request_seq: i64,
+        command: impl Into<String>,
+        message: impl Into<String>,
+        body: Option<Value>,
+    ) -> Self {
+        Self {
+            seq: next_seq,
+            request_seq,
+            success: false,
+            command: command.into(),
+            message: Some(message.into()),
+            body,
+        }
     }
 }

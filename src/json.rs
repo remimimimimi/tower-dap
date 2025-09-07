@@ -1,5 +1,5 @@
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use std::error::Error;
 
 #[cfg(feature = "simd-json")]
@@ -25,4 +25,3 @@ pub fn to_vec<T: Serialize>(value: &T) -> Result<Vec<u8>, Box<dyn Error + Send +
     let v = serde_json::to_vec(value)?;
     Ok(v)
 }
-

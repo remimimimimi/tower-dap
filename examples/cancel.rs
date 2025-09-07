@@ -8,14 +8,28 @@ struct SlowEval;
 
 #[async_trait::async_trait]
 impl DebugAdapter for SlowEval {
-    async fn initialize(&self, _client: &Client, _params: t::InitializeRequestArguments) -> Result<t::Capabilities, DapError> {
-        Ok(CapabilitiesBuilder::new().supports_cancel_request(true).build())
+    async fn initialize(
+        &self,
+        _client: &Client,
+        _params: t::InitializeRequestArguments,
+    ) -> Result<t::Capabilities, DapError> {
+        Ok(CapabilitiesBuilder::new()
+            .supports_cancel_request(true)
+            .build())
     }
 
-    async fn evaluate(&self, _client: &Client, _params: t::EvaluateArguments) -> Result<t::EvaluateResponse, DapError> {
+    async fn evaluate(
+        &self,
+        _client: &Client,
+        _params: t::EvaluateArguments,
+    ) -> Result<t::EvaluateResponse, DapError> {
         // Simulate slow work to allow a cancel to arrive.
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
-        Ok(t::EvaluateResponse { result: "done".into(), variables_reference: 0, ..Default::default() })
+        Ok(t::EvaluateResponse {
+            result: "done".into(),
+            variables_reference: 0,
+            ..Default::default()
+        })
     }
 }
 
@@ -25,4 +39,3 @@ async fn main() -> std::io::Result<()> {
     let server = Server::builder().request_timeout_ms(Some(30_000)).build();
     server.serve(SlowEval).await
 }
-

@@ -4,25 +4,48 @@ struct Minimal;
 
 #[async_trait::async_trait]
 impl DebugAdapter for Minimal {
-    async fn initialize(&self, _client: &Client, _params: t::InitializeRequestArguments) -> Result<t::Capabilities, DapError> {
-        Ok(CapabilitiesBuilder::new().supports_configuration_done_request(true).build())
+    async fn initialize(
+        &self,
+        _client: &Client,
+        _params: t::InitializeRequestArguments,
+    ) -> Result<t::Capabilities, DapError> {
+        Ok(CapabilitiesBuilder::new()
+            .supports_configuration_done_request(true)
+            .build())
     }
 
     async fn on_initialized(&self, client: &Client) -> Result<(), DapError> {
-        let _ = client.output(Some("console"), "Tracing/Metrics example initialized\n").await;
+        let _ = client
+            .output(Some("console"), "Tracing/Metrics example initialized\n")
+            .await;
         Ok(())
     }
 
-    async fn configuration_done(&self, _client: &Client, _params: t::ConfigurationDoneArguments) -> Result<(), DapError> {
+    async fn configuration_done(
+        &self,
+        _client: &Client,
+        _params: t::ConfigurationDoneArguments,
+    ) -> Result<(), DapError> {
         Ok(())
     }
 
-    async fn r#continue(&self, _client: &Client, _params: t::ContinueArguments) -> Result<t::ContinueResponse, DapError> {
-        Ok(t::ContinueResponse { all_threads_continued: Some(true) })
+    async fn r#continue(
+        &self,
+        _client: &Client,
+        _params: t::ContinueArguments,
+    ) -> Result<t::ContinueResponse, DapError> {
+        Ok(t::ContinueResponse {
+            all_threads_continued: Some(true),
+        })
     }
 
     async fn threads(&self, _client: &Client) -> Result<t::ThreadsResponse, DapError> {
-        Ok(t::ThreadsResponse { threads: vec![t::Thread { id: 1, name: "main".into() }] })
+        Ok(t::ThreadsResponse {
+            threads: vec![t::Thread {
+                id: 1,
+                name: "main".into(),
+            }],
+        })
     }
 }
 
@@ -36,8 +59,8 @@ async fn main() -> std::io::Result<()> {
     // Optional: Prometheus metrics recorder
     #[cfg(feature = "metrics")]
     {
-        use hyper::{Body, Request, Response, Server};
         use hyper::service::{make_service_fn, service_fn};
+        use hyper::{Body, Request, Response, Server};
         use std::net::SocketAddr;
 
         let handle = metrics_exporter_prometheus::PrometheusBuilder::new()
@@ -53,16 +76,23 @@ async fn main() -> std::io::Result<()> {
                     async move {
                         if req.uri().path() == "/metrics" {
                             let body = handle.render();
-                            Ok::<_, hyper::Error>(Response::builder()
-                                .status(200)
-                                .header(hyper::header::CONTENT_TYPE, "text/plain; version=0.0.4")
-                                .body(Body::from(body))
-                                .unwrap())
+                            Ok::<_, hyper::Error>(
+                                Response::builder()
+                                    .status(200)
+                                    .header(
+                                        hyper::header::CONTENT_TYPE,
+                                        "text/plain; version=0.0.4",
+                                    )
+                                    .body(Body::from(body))
+                                    .unwrap(),
+                            )
                         } else {
-                            Ok::<_, hyper::Error>(Response::builder()
-                                .status(404)
-                                .body(Body::from("Not Found"))
-                                .unwrap())
+                            Ok::<_, hyper::Error>(
+                                Response::builder()
+                                    .status(404)
+                                    .body(Body::from("Not Found"))
+                                    .unwrap(),
+                            )
                         }
                     }
                 }))

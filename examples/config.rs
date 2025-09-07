@@ -7,8 +7,14 @@ struct Minimal;
 
 #[async_trait::async_trait]
 impl DebugAdapter for Minimal {
-    async fn initialize(&self, _client: &Client, _params: t::InitializeRequestArguments) -> Result<t::Capabilities, DapError> {
-        Ok(CapabilitiesBuilder::new().supports_configuration_done_request(true).build())
+    async fn initialize(
+        &self,
+        _client: &Client,
+        _params: t::InitializeRequestArguments,
+    ) -> Result<t::Capabilities, DapError> {
+        Ok(CapabilitiesBuilder::new()
+            .supports_configuration_done_request(true)
+            .build())
     }
 }
 
@@ -23,4 +29,3 @@ async fn main() -> std::io::Result<()> {
         .build();
     server.serve(Minimal).await
 }
-

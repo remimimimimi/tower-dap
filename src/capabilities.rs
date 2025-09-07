@@ -6,7 +6,11 @@ pub struct CapabilitiesBuilder {
 }
 
 impl CapabilitiesBuilder {
-    pub fn new() -> Self { Self { caps: t::Capabilities::default() } }
+    pub fn new() -> Self {
+        Self {
+            caps: t::Capabilities::default(),
+        }
+    }
 
     pub fn supports_configuration_done_request(mut self, v: bool) -> Self {
         self.caps.supports_configuration_done_request = Some(v);
@@ -20,6 +24,7 @@ impl CapabilitiesBuilder {
         self.caps.supports_cancel_request = Some(v);
         self
     }
-    pub fn build(self) -> t::Capabilities { self.caps }
+    pub fn build(self) -> t::Capabilities {
+        self.caps
+    }
 }
-

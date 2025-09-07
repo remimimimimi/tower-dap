@@ -12,7 +12,13 @@ pub enum DapError {
     Internal(String),
 
     #[error("protocol error {code}: {message}")]
-    WithCode { code: i32, message: String, #[source] source: Option<Box<dyn std::error::Error + Send + Sync>>, data: Option<serde_json::Value> },
+    WithCode {
+        code: i32,
+        message: String,
+        #[source]
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
+        data: Option<serde_json::Value>,
+    },
 }
 
 impl DapError {
@@ -25,7 +31,9 @@ impl DapError {
             DapError::WithCode { code, data, .. } => {
                 let mut m = serde_json::Map::new();
                 m.insert("code".into(), serde_json::Value::Number((*code).into()));
-                if let Some(d) = data.clone() { m.insert("data".into(), d); }
+                if let Some(d) = data.clone() {
+                    m.insert("data".into(), d);
+                }
                 Some(serde_json::Value::Object(m))
             }
             _ => None,
