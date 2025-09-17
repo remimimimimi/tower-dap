@@ -49,6 +49,15 @@ pub trait DebugAdapter: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Optional hook invoked when the client cancels a long running progress token via `cancel`.
+    async fn cancel_progress(
+        &self,
+        _client: &Client,
+        _progress_id: String,
+    ) -> Result<(), DapError> {
+        Ok(())
+    }
+
     // Execution control
     async fn r#continue(
         &self,
