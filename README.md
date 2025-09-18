@@ -1,134 +1,164 @@
-# tower-dap
+# tower-dap – Design Document
 
-- Tower-friendly debug adapter protocol server scaffold, analogous to `tower-lsp`.
-- Uses `dapts` for protocol types (re-exported as `tower_dap::types`).
+## 1. Purpose & Scope
 
-Quick start example (stdio adapter):
+`tower-dap` provides a Tower-friendly runtime for building [Debug Adapter Protocol
+(DAP)](https://microsoft.github.io/debug-adapter-protocol/) servers. The goal is to give
+Rust authors the same ergonomics that `tower-lsp` offers for language servers:
+
+- First-class integration with the Tower ecosystem (layers, middleware, services).
+- A strongly-typed `DebugAdapter` trait representing DAP handlers.
+- An async `Client` handle for emitting events or reverse requests back to the IDE.
+- Transport implementations for stdio, TCP, and optionally WebSockets.
+- Cooperative cancellation, back-pressure, and observability hooks suitable for production.
+
+This document captures the high-level design and the module-by-module plan that the
+implementation must follow.
+
+## 2. Architecture Overview
+
+`tower-dap` intentionally mirrors the layout of `tower-lsp` but focuses on the DAP envelope
+and keeps the initial footprint small:
+
+```
+┌──────────────────────────── tower-dap ─────────────────────────────┐
+│                                                                    │
+│   framed stdio transport  →  tower Service runtime  →  DebugAdapter│
+│               ↑                           ↓                        │
+│          Client handle ← reverse requests / events                 │
+└────────────────────────────────────────────────────────────────────┘
+```
+
+- Only stdio transport is implemented up front. The transport API is shaped so `tcp` or `ws`
+  variants can be added later without disturbing the rest of the crate.
+- All advanced behaviours (metrics, tracing, rate limits, retries) are delegated to Tower
+  layers supplied by the user. The runtime is lean: it deals with framing, routing, and
+  cooperative cancellation only.
+
+## 3. Modules & Responsibilities
+
+| Module      | Responsibility |
+|-------------|----------------|
+| `protocol`  | DAP envelope structs (`Message`, `RequestMessage`, `ResponseMessage`, `EventMessage`) and serde glue. |
+| `transport` | Content-Length framed reader/writer plus `Connection`. Includes `stdio_connection()` only. |
+| `error`     | `DapError` / `ClientRequestError` for protocol-friendly error reporting. |
+| `ctx`       | Task-local request context with cancellation token and timing info. |
+| `client`    | Async handle used by adapters to emit events or reverse requests (modeled after `tower-lsp`’s client). |
+| `adapter`   | `DebugAdapter` trait with default “unsupported” implementations, plus `cancel_progress`. |
+| `dispatch`  | Command matcher that invokes trait methods and wraps responses into JSON. Emits post-actions (e.g., queue `initialized`). |
+| `service`   | Tower `Service` wrappers that expose the dispatcher to middleware. |
+| `router`    | Optional router trait + derive macro for manual command routing. |
+| `server`    | Builder and runtime loop (connection setup, cancellation, request tasks). |
+| `macros`    | Helper macros used by dispatch and router derive. |
+| `types`     | Re-export of `dapts`. |
+
+No metrics/tracing/timeouts modules are included; users layer those in via Tower.
+
+## 4. Server Runtime Flow
+
+1. `Server::builder()` returns a `ServerBuilder` seeded with default `ServerConfig`.
+2. Users may add Tower layers via `ServerBuilder::layer(...)` to wrap request handling.
+3. `Server::serve` / `serve_tcp_once` / `serve_tcp` create a transport `Connection`, split
+   it into reader/writer halves, and call `run_session`.
+4. `run_session`:
+   - Spawns a writer task that relays messages from an mpsc channel to the `Writer`.
+   - Maintains a semaphore for max in-flight requests.
+   - For each incoming message:
+     - `Request`: if `cancel`/`disconnect`, handle inline. Otherwise clone the handler
+       service, spawn a task that runs `Service::oneshot(req)` inside `ctx::scope`, apply
+       per-request timeout, and send the response.
+     - `Response`: satisfy reverse request promises.
+     - `Event`: log and ignore (client should not send events).
+5. If handler finishes successfully and the command was `initialize`, the main task (outside
+   the request worker) sends the `initialized` event via `Client` and calls
+   `DebugAdapter::on_initialized` exactly once.
+6. Cancellation semantics:
+   - `cancel` with `requestId`: send a DAP cancel error response (code `-32800`), signal the
+     cancellation token, and abort the request task to avoid leaked work.
+   - `cancel` with `progressId`: call `DebugAdapter::cancel_progress`.
+   - `disconnect`: cancel every in-flight request using the same pattern before acknowledging.
+
+## 5. Client API Surface
 
 ```rust
-use serde_json::Value;
-use tower_dap::{Client, DebugAdapter, DapError, Server};
+impl Client {
+    async fn send_event(&self, event: impl Into<String>, body: Option<Value>) -> io::Result<()>;
+    async fn request_raw<T: Serialize>(&self, command: &str, args: T) -> io::Result<ResponseMessage>;
+    async fn request_typed<Res: DeserializeOwned, Args: Serialize>(&self, command: &str, args: Args)
+        -> io::Result<Res>;
 
-struct Minimal;
+    // Convenience helpers for common events (stopped, continued, output, progress*, etc.)
+    async fn stopped(&self, event: t::StoppedEvent) -> io::Result<()>;
+    async fn run_in_terminal(&self, args: t::RunInTerminalRequestArguments) -> io::Result<t::RunInTerminalResponse>;
+    // … and so on.
+}
+```
 
-#[async_trait::async_trait]
-impl DebugAdapter for Minimal {
-    fn capabilities(&self) -> Value {
-        serde_json::json!({
-            "supportsConfigurationDoneRequest": true
-        })
+Implementation mirrors tower-lsp: an outbound mpsc channel supplies the writer task; pending
+requests tracked in a mutex-protected hashmap of oneshot senders.
+
+## 6. Adapter Trait
+
+```rust
+#[async_trait]
+pub trait DebugAdapter: Send + Sync + 'static {
+    async fn initialize(&self, client: &Client, params: t::InitializeRequestArguments)
+        -> Result<t::Capabilities, DapError>;
+    async fn on_initialized(&self, client: &Client) -> Result<(), DapError> { Ok(()) }
+    async fn threads(&self, client: &Client) -> Result<t::ThreadsResponse, DapError> {
+        Err(DapError::Unsupported("threads".into()))
     }
-
-    async fn on_initialized(&self, client: &Client) -> Result<(), DapError> {
-        let _ = client.output(Some("console"), "Adapter initialized\n").await;
+    // … one method per DAP request, with sensible defaults returning Unsupported.
+    async fn cancel_progress(&self, client: &Client, progress_id: String) -> Result<(), DapError> {
         Ok(())
     }
-
-    async fn handle_request(&self, _client: &Client, req: &tower_dap::RequestMessage) -> Result<Option<Value>, DapError> {
-        match req.command.as_str() {
-            "threads" => Ok(Some(serde_json::json!({ "threads": [{"id": 1, "name": "main"}] }))),
-            _ => Err(DapError::Unsupported(req.command.clone())),
-        }
-    }
-}
-
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    Server::new().serve(Minimal).await
 }
 ```
 
-Run the example:
+Defaults throw `Unsupported` to reduce boilerplate. The `cancel_progress` hook is invoked
+when the client cancels a progress token via the `cancel` request.
 
-```
-cargo run --example minimal
-```
+## 7. Error Handling
 
-## Observability
+- `DapError` maps adapter failures to protocol responses. It includes variants for
+  unsupported, invalid input, internal errors, and DAP errors with custom codes/data.
+- When returning an error response, we propagate `err.code_body()` if present so IDEs see
+  standardized error codes (e.g., request cancelled `-32800`).
+- Transport-level I/O errors tear down the session cleanly.
 
-- Tracing: The server emits tracing spans for the stdio session and tags each request with fields `command` and `seq`. Hook up a subscriber to see logs:
+## 8. Observability & Extensibility
 
-```rust
-tracing_subscriber::fmt().with_env_filter("info").init();
-```
+The server exposes a Tower `Service`, so users compose any desired middleware (e.g.,
+`tower-http` tracing, metrics collectors, rate limiters). The runtime itself stays free of
+feature-specific code.
 
-- Metrics (feature: `metrics`): When enabled, the server records counters and histograms via the `metrics` crate.
-  - `tower_dap_incoming_requests_total{command}`
-  - `tower_dap_requests_completed_total{command,status}` with status = ok|error|cancel|invalid_cancel
-  - `tower_dap_request_duration_seconds{command,status}`
-  - `tower_dap_incoming_messages_total{kind}` with kind = request|response|event
+## 9. Testing Strategy
 
-Enable metrics in Cargo features and provide a recorder (e.g., `metrics-exporter-prometheus`).
+1. **Unit tests** in `dispatch` ensure routing calls the correct handler, serializes responses,
+   and surfaces errors appropriately.
+2. **Transport tests** verify framing round-trips and size limits.
+3. **Integration tests** (Tokio) launch an in-memory connection with custom adapters to cover:
+   - Initialization flow & `on_initialized`.
+   - Cancellation via `cancel` and `disconnect`.
+   - Reverse requests/events via the `Client` handle.
+   - Router derive macro dispatch.
+   - Tower middleware invocation.
+4. **Documentation examples** compiled via doctests to ensure the public API usage stays valid.
 
-```toml
-[features]
-metrics = []
-```
+## 10. Implementation Roadmap
 
-## JSON performance
+1. **Protocol & Transport**: implement framing, envelope structs, and serde conversions.
+2. **Error & Context Modules**: add `DapError`, `ClientRequestError`, and task-local ctx.
+3. **Client Handle**: implement outbound channel, reverse requests, event helpers.
+4. **Adapter Trait**: define `DebugAdapter` with defaults and `cancel_progress` hook.
+5. **Dispatcher**: convert requests to typed handlers, return `DispatchResult` with optional
+   post-actions.
+6. **Service Layer**: wrap dispatcher into Tower services (`DefaultService`, `RouterService`).
+7. **Server Runtime**: build `ServerBuilder`, connection handling, cancellation logic (no metrics baked in).
+8. **Macros & Router**: port helper macros and derive macro to generate routing based on
+   `DebugAdapter` impls.
+9. **Tests**: implement the unit/integration test suites described above.
+10. **Examples / Docs**: add minimal DAP adapter example demonstrating stdio server usage.
 
-By default, serde_json is used. For faster JSON decode/encode, enable the `simd-json` feature:
-
-```toml
-[features]
-simd-json = []
-```
-
-This swaps the transport’s encode/decode to `simd-json` while keeping the same API.
-
-Example with tracing + metrics
-
-```
-# Tracing only
-RUST_LOG=info,tower_dap=debug cargo run --example tracing_metrics
-
-# Tracing + metrics + simd-json
-RUST_LOG=info cargo run --example tracing_metrics --features "metrics simd-json"
-
-# In another shell, fetch Prometheus metrics (when metrics feature is enabled)
-curl http://127.0.0.1:9898/metrics
-```
-
-## TCP Transport
-
-Stdio is the default, but you can also serve a single TCP session for debugging or editor integrations that speak DAP over TCP:
-
-```rust
-use tower_dap::{Server, DebugAdapter, DapError, Client, types as t, CapabilitiesBuilder};
-
-struct Minimal;
-
-#[async_trait::async_trait]
-impl DebugAdapter for Minimal {
-    async fn initialize(&self, _client: &Client, _params: t::InitializeRequestArguments) -> Result<t::Capabilities, DapError> {
-        Ok(CapabilitiesBuilder::new().supports_cancel_request(true).build())
-    }
-}
-
-#[tokio::main]
-async fn main() -> std::io::Result<()> {
-    let server = Server::builder().build();
-    let addr: std::net::SocketAddr = "127.0.0.1:9000".parse().unwrap();
-    server.serve_tcp_once(addr, Minimal).await
-}
-```
-
-Run the TCP example: `cargo run --example tcp`
-
-## Examples Overview
-
-- minimal: Smallest useful adapter with initialize, continue, threads, and breakpoint handling.
-  - Run: `cargo run --example minimal`
-- tracing_metrics: Shows tracing logs and optional Prometheus metrics exporter (feature: metrics).
-  - Run: `RUST_LOG=info,tower_dap=debug cargo run --example tracing_metrics`
-  - With metrics: `cargo run --example tracing_metrics --features "metrics"`
-- reverse_requests: Demonstrates reverse requests to the client (`runInTerminal`, `startDebugging`).
-  - Run: `cargo run --example reverse_requests`
-- tcp: Serve DAP over TCP instead of stdio; useful for remote adapters or test clients.
-  - Run: `cargo run --example tcp`
-- derive_router: Uses `#[derive(DapRouter)]` to auto-wire request routing.
-  - Run: `cargo run --example derive_router`
-- cancel: Implements a slow `evaluate`; send a `cancel` request to interrupt it.
-  - Run: `cargo run --example cancel`
-- config: Demonstrates server configuration for limits, timeouts, and concurrency.
-  - Run: `cargo run --example config`
+The implementation phase **must not deviate** from this architecture without updating the
+design first.
